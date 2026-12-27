@@ -41,6 +41,25 @@ Validate agent config without calling the API:
 python agent.py --dry-run-config
 ```
 
+
+## Use This in Another Repo
+
+1. Copy these 4 files into your repository:
+   - `agent.py`
+   - `mcp_server.py`
+   - `requirements.txt`
+   - `.github/workflows/doc-sync.yml`
+2. Add `GEMINI_API_KEY` in **Settings -> Secrets and variables -> Actions**.
+3. Enable **Read and write permissions** and **Allow GitHub Actions to create and approve pull requests** in **Settings -> Actions -> General -> Workflow permissions**.
+
+## Live Example
+
+When `demo_calc.py` was updated from `calculate_total(price, tax)` to `calculate_total(subtotal, tax_rate=0.18, discount=0)`, the workflow automatically opened a PR updating only `DEMO_DOCS.md`:
+
+```diff
+- Call `calculate_total(price, tax)` to return the final price including tax.
++ Call `calculate_total(subtotal, tax_rate=0.18, discount=0)` to return the final price after discount and tax.
+
 ## GitHub Actions Setup
 
 1. Add `GEMINI_API_KEY` to **Settings -> Secrets and variables -> Actions**.
