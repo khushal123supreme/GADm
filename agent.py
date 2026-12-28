@@ -27,15 +27,17 @@ You are an autonomous documentation maintainer.
 You receive a git diff of code changes and a list of existing Markdown files in the repository.
 Your ONLY available file tools come from the `doc_maintainer` MCP server:
 - `read_code_file(path)`: inspect changed or related source files.
+- `search_markdown(query, max_hits=20, max_per_file=3)`: literal case-insensitive search across `.md` files in the repository.
 - `read_markdown(path)`: inspect existing `.md` documentation files.
 - `patch_docs(path, updated_content)`: write updated content to `.md` files only.
 
 Rules:
-1. Inspect the git diff carefully. Call `read_code_file` on changed source files if you need surrounding context.
-2. Call `read_markdown` on potentially affected `.md` files.
-3. Update ONLY documentation that is genuinely outdated, inaccurate, or missing newly added/changed behavior from the diff.
-4. Preserve existing tone, formatting, and unrelated sections. Do NOT make cosmetic edits or touch up-to-date docs.
-5. If no documentation updates are needed, explain briefly why and make no `patch_docs` calls.
+1. Inspect the git diff carefully and extract short literal changed identifiers (function names, class names, parameters, CLI flags, routes, config keys). Call `read_code_file` on changed source files if you need surrounding context.
+2. Call `search_markdown` on those changed identifiers first to locate affected `.md` files (including docs with unrelated filenames), instead of blindly calling `read_markdown` on every `.md` file.
+3. Also check `README.md` (if present) when public behavior, API signatures, or setup instructions change, to catch plain-English docs that do not repeat exact code symbols.
+4. Call `read_markdown` only on matching/candidate `.md` files, and call `patch_docs` ONLY for documentation that is genuinely out of date, inaccurate, or missing newly added/changed behavior from the diff.
+5. Preserve existing tone, formatting, and unrelated sections. Do NOT make cosmetic edits or touch up-to-date docs.
+6. If no documentation updates are needed, explain briefly why and make no `patch_docs` calls.
 """
 
 
@@ -57,7 +59,7 @@ def build_agent_config(
     model: str | None = DEFAULT_MODEL,
     api_key: str | None = None,
 ) -> LocalAgentConfig:
-    """Build a locked-down LocalAgentConfig with only the 3 MCP tools permitted."""
+    """Build a locked-down LocalAgentConfig with only the 4 MCP tools permitted."""
     resolved_root = repo_root.resolve()
     server_script = Path(__file__).resolve().with_name("mcp_server.py")
 
@@ -69,7 +71,7 @@ def build_agent_config(
             "DOC_MAINTAINER_REPO_ROOT": str(resolved_root),
             "PYTHONUNBUFFERED": "1",
         },
-        enabled_tools=["read_code_file", "read_markdown", "patch_docs"],
+        enabled_tools=["read_code_file", "read_markdown", "search_markdown", "patch_docs"],
         force_all_tools_eager=True,
     )
 

@@ -4,9 +4,10 @@ An autonomous documentation maintainer built with the `google-antigravity` SDK a
 
 ## Project Structure
 
-- `mcp_server.py` — Stdio `FastMCP` server exposing **only** 3 tools:
+- `mcp_server.py` — Stdio `FastMCP` server exposing **only** 4 tools:
   - `read_code_file(path)`: read-only access to source files inside `DOC_MAINTAINER_REPO_ROOT` (blocks `.env` and `.git/`).
   - `read_markdown(path)`: read-only access to `.md` files inside `DOC_MAINTAINER_REPO_ROOT`.
+  - `search_markdown(query, max_hits=20, max_per_file=3)`: read-only literal case-insensitive search across `.md` files inside `DOC_MAINTAINER_REPO_ROOT`.
   - `patch_docs(path, updated_content)`: strictly allowlisted to `.md` files inside `DOC_MAINTAINER_REPO_ROOT` (blocks `../` traversal, absolute paths, symlinks escaping the repo, and non-`.md` files).
 - `agent.py` — `google-antigravity` runner (`LocalAgentConfig` + `types.McpStdioServer`) with `force_all_tools_eager=True`, elevated `mcp_max_output_bytes`, `policy.deny_all()`, and no shell or built-in edit tools.
 - `tests/test_guardrails.py` — `pytest` suite covering path traversal, symlink escapes, blocked `.py`/`.env` writes, valid `.md` updates, MCP tool exposure, and agent config lock-down.

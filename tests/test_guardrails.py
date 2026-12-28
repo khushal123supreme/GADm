@@ -170,10 +170,129 @@ def test_normal_reads_and_markdown_patch_succeed(
     assert (repo / "docs" / "api" / "reference.md").read_text(encoding="utf-8") == "# API Reference\n"
 
 
+# --- search_markdown behavior & guardrails ---
+
+
+def test_search_markdown_finds_case_insensitive_nested_and_unrelated_docs(
+    sandbox_repo: tuple[Path, Path],
+) -> None:
+    repo, _ = sandbox_repo
+    nested = repo / "docs" / "guides" / "onboarding.md"
+    nested.parent.mkdir(parents=True)
+    nested.write_text(
+        "Welcome! Remember to call CALCULATE_TOTAL(subtotal) in billing.\n",
+        encoding="utf-8",
+    )
+
+    hits = mcp_server.search_markdown("calculate_total")
+    assert hits == [
+        {
+            "path": "docs/guides/onboarding.md",
+            "line": 1,
+            "snippet": "Welcome! Remember to call CALCULATE_TOTAL(subtotal) in billing.",
+        }
+    ]
+
+
+def test_search_markdown_treats_regex_chars_literally(
+    sandbox_repo: tuple[Path, Path],
+) -> None:
+    repo, _ = sandbox_repo
+    (repo / "docs" / "guide.md").write_text(
+        "Call calculate_total(price) and inspect items[0] in a/b.\n",
+        encoding="utf-8",
+    )
+
+    for query in ["calculate_total(", "items[0]", "a/b"]:
+        hits = mcp_server.search_markdown(query)
+        assert len(hits) == 1
+        assert hits[0]["path"] == "docs/guide.md"
+
+
+@pytest.mark.parametrize("query", ["", "   ", "\n\t"])
+def test_search_markdown_empty_query_returns_empty_list(
+    sandbox_repo: tuple[Path, Path], query: str
+) -> None:
+    assert mcp_server.search_markdown(query) == []
+
+
+def test_search_markdown_ignores_non_md_and_skipped_directories(
+    sandbox_repo: tuple[Path, Path],
+) -> None:
+    repo, _ = sandbox_repo
+    (repo / "app.py").write_text("# needle_token in python\n", encoding="utf-8")
+    (repo / ".env").write_text("SECRET=needle_token\n", encoding="utf-8")
+    for skipped in [".git", ".venv", "venv", "node_modules", "__pycache__", ".hidden"]:
+        d = repo / skipped
+        d.mkdir(exist_ok=True)
+        (d / "ignored.md").write_text("needle_token\n", encoding="utf-8")
+
+    assert mcp_server.search_markdown("needle_token") == []
+
+
+def test_search_markdown_skips_escaping_non_md_and_broken_symlinks(
+    sandbox_repo: tuple[Path, Path],
+) -> None:
+    repo, outside = sandbox_repo
+    (outside / "escape.md").write_text("leak_marker outside\n", encoding="utf-8")
+    (repo / ".env").write_text("SECRET=leak_marker_env\n", encoding="utf-8")
+    (repo / "app.py").write_text("# leak_marker_py\n", encoding="utf-8")
+    (repo / "docs" / "guide.md").write_text("safe leak_marker_ok\n", encoding="utf-8")
+
+    os.symlink(outside / "escape.md", repo / "escape_link.md")
+    os.symlink(repo / ".env", repo / "evil.md")
+    os.symlink(repo / "app.py", repo / "notes.md")
+    os.symlink(repo / "does_not_exist.md", repo / "broken.md")
+    os.symlink(outside, repo / "outside_dir", target_is_directory=True)
+
+    hits = mcp_server.search_markdown("leak_marker")
+    assert hits == [
+        {
+            "path": "docs/guide.md",
+            "line": 1,
+            "snippet": "safe leak_marker_ok",
+        }
+    ]
+
+
+def test_search_markdown_enforces_limits_clamping_truncation_and_posix_paths(
+    sandbox_repo: tuple[Path, Path],
+) -> None:
+    repo, _ = sandbox_repo
+    long_suffix = "x" * 220
+    (repo / "docs" / "a.md").write_text(
+        "\n".join(f"match_{i} {long_suffix}" for i in range(15)),
+        encoding="utf-8",
+    )
+    (repo / "docs" / "b.md").write_text(
+        "\n".join(f"match_b_{i}" for i in range(15)),
+        encoding="utf-8",
+    )
+
+    # max_per_file=2, max_hits=3
+    hits = mcp_server.search_markdown("match_", max_hits=3, max_per_file=2)
+    assert len(hits) == 3
+    assert [h["path"] for h in hits] == ["docs/a.md", "docs/a.md", "docs/b.md"]
+    assert all("\\" not in str(h["path"]) for h in hits)
+    assert len(str(hits[0]["snippet"])) <= 160
+    assert str(hits[0]["snippet"]).endswith("...")
+
+    # Clamping: max_hits <= 0 clamps to 1; max_per_file <= 0 clamps to 1
+    clamped_low = mcp_server.search_markdown("match_", max_hits=0, max_per_file=-5)
+    assert len(clamped_low) == 1
+
+    # Clamping: max_per_file > 10 clamps to 10; max_hits > 50 clamps to 50
+    clamped_high = mcp_server.search_markdown("match_", max_hits=999, max_per_file=99)
+    a_hits = [h for h in clamped_high if h["path"] == "docs/a.md"]
+    b_hits = [h for h in clamped_high if h["path"] == "docs/b.md"]
+    assert len(a_hits) == 10
+    assert len(b_hits) == 10
+
+
 # --- MCP server tool surface & Agent configuration ---
 
 
-def test_mcp_exposes_only_three_tools_and_enforces_guardrails(
+def test_mcp_exposes_only_four_tools_and_enforces_guardrails(
     sandbox_repo: tuple[Path, Path],
 ) -> None:
     # FastMCP.call_tool raises ToolError on unhandled ValueError in mcp 1.x
@@ -182,6 +301,7 @@ def test_mcp_exposes_only_three_tools_and_enforces_guardrails(
         assert {t.name for t in tools} == {
             "read_code_file",
             "read_markdown",
+            "search_markdown",
             "patch_docs",
         }
         with pytest.raises(Exception):
@@ -191,6 +311,12 @@ def test_mcp_exposes_only_three_tools_and_enforces_guardrails(
         await mcp_server.mcp.call_tool(
             "patch_docs", {"path": "README.md", "updated_content": "# Via MCP\n"}
         )
+        _, search_meta = await mcp_server.mcp.call_tool(
+            "search_markdown", {"query": "Via MCP"}
+        )
+        assert search_meta["result"] == [
+            {"path": "README.md", "line": 1, "snippet": "# Via MCP"}
+        ]
 
     asyncio.run(_run())
     repo, _ = sandbox_repo
@@ -207,7 +333,12 @@ def test_agent_config_disables_shell_and_sets_mcp_options(
     srv = config.mcp_servers[0]
     assert isinstance(srv, types.McpStdioServer)
     assert srv.force_all_tools_eager is True
-    assert srv.enabled_tools == ["read_code_file", "read_markdown", "patch_docs"]
+    assert srv.enabled_tools == [
+        "read_code_file",
+        "read_markdown",
+        "search_markdown",
+        "patch_docs",
+    ]
 
     assert config.capabilities is not None
     assert config.capabilities.enable_subagents is False
